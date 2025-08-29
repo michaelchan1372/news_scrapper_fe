@@ -1,5 +1,5 @@
 'use client';
-import { ChangeEvent, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -22,6 +22,30 @@ export default function Page() {
   const [keywordListCache, setKeywordCache] = useState<Option[]>([]);
   const [regionListCache, setRegionCache] = useState<Option[]>([]);
   const [settings, setSettings]= useState<ISetting>({});
+  const [isLoadingScrape, setIsLoadingScrape] = useState(false);
+  const [timeString, setTimeString] = useState("");
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [warning, setWarning] = useState("")
+  
+    
+  const refreshSetting = async ()　=> {
+    let settings = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/settings`, {credentials: "include"})
+
+      if (settings.status === 401) {
+        const refreshRes = await fetch(
+          `${process.env.remote_connection || process.env.local_connection}/auth/refresh`,
+          { method: "POST", credentials: "include" }
+        );
+        if (refreshRes.ok) {
+          settings = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/settings`, {credentials: "include"})
+        } else {
+          console.error("Refresh token failed");
+          return;
+        }
+      }
+      const settingData = await settings.json();
+      setSettings(settingData)
+  }
   
   useEffect(() => {
     refresh();
@@ -48,22 +72,7 @@ export default function Page() {
       const data = await res.json();
       setData(data)
 
-      let settings = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/settings`, {credentials: "include"})
-
-      if (settings.status === 401) {
-        const refreshRes = await fetch(
-          `${process.env.remote_connection || process.env.local_connection}/auth/refresh`,
-          { method: "POST", credentials: "include" }
-        );
-        if (refreshRes.ok) {
-          settings = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/settings`, {credentials: "include"})
-        } else {
-          console.error("Refresh token failed");
-          return;
-        }
-      }
-      const settingData = await settings.json();
-      setSettings(settingData)
+      refreshSetting();
     }
     catch(err) {
       console.error(err);
@@ -71,6 +80,75 @@ export default function Page() {
     finally {
       setIsLoading(false);
     } 
+  }
+
+  const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+  
+  const refreshScrape = async () => {
+    setIsLoadingScrape(true);
+    try {
+      let res = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/refresh_scrape`, {credentials: "include"})
+
+      if (res.status === 401) {
+        const refreshRes = await fetch(
+          `${process.env.remote_connection || process.env.local_connection}/auth/refresh`,
+          { method: "POST", credentials: "include" }
+        );
+        if (refreshRes.ok) {
+          res = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/refresh_scrape`, {credentials: "include"})
+        } else {
+          console.error("Refresh token failed");
+          return;
+        }
+      }
+      if (!res.ok) throw new Error(`Error: ${res.status}`);
+      //const data = await res.json();
+      await sleep(5000);
+      refreshSetting();
+    }
+    catch(err) {
+      console.error(err);
+    }
+    finally {
+      setIsLoadingScrape(false);
+    } 
+  }
+  
+  const refreshSummary = async () => {
+    setWarning("");
+    setIsLoadingSummary(true);
+    
+    try {
+      let res = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/refresh_summary`, {credentials: "include"})
+
+      if (res.status === 401) {
+        const refreshRes = await fetch(
+          `${process.env.remote_connection || process.env.local_connection}/auth/refresh`,
+          { method: "POST", credentials: "include" }
+        );
+        if (refreshRes.ok) {
+          res = await fetch(`${process.env.remote_connection || process.env.local_connection}/scrape/refresh_summary`, {credentials: "include"})
+        } else {
+          console.error("Refresh token failed");
+          return;
+        }
+      }
+      if (!res.ok) {
+        if(res.status == 429){
+          setWarning("You hit the refresh too fast, the AI summary takes some time to run.")
+        }
+        console.log(res)
+      }
+      else {
+        refresh();
+      }
+    }
+    catch(err) {
+      console.error(err);
+    }
+    finally {
+      setIsLoadingSummary(false);
+    }
   }
 
   useEffect(()=>{
@@ -102,13 +180,13 @@ export default function Page() {
   useEffect(()=> {
     if(keywordListCache || regionListCache){
       console.log(keywordListCache)
-      let fitlerDT = data
+      const fitlerDT = data
       .filter((dat)=>keywordListCache.map(sk => sk.value).includes(dat.keyword))
       .filter((dat)=>regionListCache.map(sr => sr.value).includes(dat.region))
       setFTData(fitlerDT)
       console.log(fitlerDT)
     }
-  }, [keywordListCache, regionListCache])
+  }, [data, keywordListCache, regionListCache])
 
   const handleChangeRegion = (selectedRegions: Option[]) => {
     setRegionCache(selectedRegions)
@@ -160,8 +238,35 @@ export default function Page() {
   }
 
   function parseDate(dateString: string) {
-    return new Date(dateString).toLocaleString()
+    return new Date((dateString + "Z")).toLocaleString()
   }
+  
+  function isAllowedRescrape(dateString?: string) {
+    if(!dateString){
+      return false;
+    }
+    const diffMs = Math.abs(new Date((dateString + "Z")).getTime() - new Date().getTime());
+    const diffMinutes = diffMs / (1000 * 60);
+    return diffMinutes >= 10;
+  }
+  
+    useEffect(() => {
+    const timeFromRescrape = () => {
+      if(settings.latest_scrape_date){
+        const diffMs = Math.abs(new Date((settings.latest_scrape_date + "Z")).getTime() - new Date().getTime());
+        const diffMinutes = diffMs / (1000 * 60);
+        if((10 - diffMinutes) < 0) return "";
+        return "in " + (10 - diffMinutes).toFixed(0) + " minute(s)";
+      }
+      return ""
+    }
+  
+    const interval = setInterval(() => {
+      setTimeString(timeFromRescrape());
+    }, 1000); // update every second
+
+    return () => clearInterval(interval); // cleanup
+  }, [settings]);
 
   return <div>
     <div className='flex flex-row'>
@@ -177,8 +282,11 @@ export default function Page() {
     ></MultiSelectDropdown>      
       </div>
     <div className='flex flex-row'>
-      <button className="my-2 text-sm bg-gray-200 text-gray-600 px-2 py-1 rounded shadow hover:bg-gray-300 items-center justify-center cursor-pointer" onClick={refresh}>
+      <button disabled={isLoading} className="my-2 mr-2 text-sm bg-white border border-gray-300 text-gray-600 px-2 py-1 rounded shadow enabled:hover:bg-gray-100 items-center justify-center enabled:cursor-pointer disabled:opacity-50" onClick={refresh}>
         Refresh
+      </button>
+      <button disabled={isLoadingScrape || !isAllowedRescrape(settings?settings.latest_scrape_date: undefined)} className="my-2 text-sm bg-white border border-gray-300 text-gray-600 px-2 py-1 rounded shadow enabled:hover:bg-gray-100 items-center justify-center enabled:cursor-pointer disabled:opacity-50" onClick={refreshScrape}>
+        Scrape Again {settings && timeString}
       </button>
       {settings.latest_scrape_date && <span className='py-4 mx-2 text-sm text-gray-500'>Last Scraped On: {parseDate(settings.latest_scrape_date)}</span>}
     </div>
@@ -196,7 +304,14 @@ export default function Page() {
           <th className="py-2 lg:px-1 border-b border-gray-300 hidden lg:table-cell">Region</th>
           <th className="py-2 lg:px-1 border-b border-gray-300 hidden lg:table-cell">Number</th>
           <th className="py-2 lg:px-1 border-b border-gray-300">Keyword</th>
-          <th className="py-2 lg:px-1 border-b border-gray-300">Summary</th>
+          <th className="py-2 lg:px-1 border-b border-gray-300">
+            Summary
+            <button disabled={isLoadingSummary} className="ml-2 my-2 text-sm bg-white border border-gray-300 text-gray-600 px-2 py-1 rounded shadow enabled:hover:bg-gray-100 items-center justify-center enabled:cursor-pointer disabled:opacity-50" onClick={refreshSummary}>
+              Refresh Summary
+            </button>
+            {isLoadingSummary && <span className='ml-2 font-thin text-gray-500'>Loading...</span>}
+            {warning && <span className='ml-2 font-thin text-red-500'>{warning}</span>}
+          </th>
           <th className="py-2 lg:px-1 border-b border-gray-300">Hidden</th>
         </tr>
           {filteredData.map((val, i) => (
